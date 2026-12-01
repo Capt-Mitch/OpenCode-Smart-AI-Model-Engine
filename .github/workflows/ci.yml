@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  serenity-engine:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: serenity-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[test]"
+      - run: python -m py_compile jarvis/smo/coordinator.py jarvis/smo/gateway.py jarvis/smo/service.py
+      - run: python -m pytest -o addopts= -q tests/smo
+
+  opencode-plugin:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: opencode-plugin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+      - run: node --test ./test/*.test.mjs

@@ -1,0 +1,9 @@
+{
+    "schemaVersion":  1,
+    "component":  "smart-model-orchestrator",
+    "ready":  false,
+    "ownerApproved":  false,
+    "activationAllowed":  false,
+    "reason":  "Clean separate Windows-account/VM isolation and MCP-refresh lifecycle coverage, Serenity-wide admission enforcement, cross-machine and adversarial lifecycle testing, provider quota/health/privacy/no-overage evidence, owner-reviewed benchmarks, coder qualification, and final security/rollback review remain incomplete. OpenCode 2.4.2 isolated-profile host loading and delegation registry interception are verified.",
+    "lastReviewed":  "2026-11-30"
+}

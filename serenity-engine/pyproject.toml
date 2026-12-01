@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opencode-smart-ai-model-engine-serenity"
+version = "0.1.0"
+description = "Serenity-side admission coordinator and Strata inference gateway prototype"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["jarvis.smo*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/smo"]
+addopts = "-ra"

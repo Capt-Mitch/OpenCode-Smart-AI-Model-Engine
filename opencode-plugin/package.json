@@ -1,0 +1,28 @@
+﻿{
+    "name":  "@local/smart-model-orchestrator-opencode",
+    "private":  true,
+    "type":  "module",
+    "description":  "Staging-only OpenCode V2 Smart Model Orchestrator adapter",
+    "main":  "./dist/index.js",
+    "exports":  {
+                    ".":  "./dist/index.js"
+                },
+    "files":  [
+                  "dist",
+                  "core",
+                  "skills",
+                  "policy.schema.json"
+              ],
+    "dependencies":  {
+                         "@opencode/plugin":  "2.4.2"
+                     },
+    "scripts":  {
+                    "build":  "bun build ./src/index.ts --target=bun --external @opencode/plugin --external @opencode/plugin/promise/tool --outfile ./dist/index.js",
+                    "typecheck":  "tsc --noEmit",
+                    "test":  "bun run build \u0026\u0026 node --test ./test/*.test.mjs"
+                },
+    "devDependencies":  {
+                            "@types/node":  "26.6.11",
+                            "typescript":  "7.0.2"
+                        }
+}

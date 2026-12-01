@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Node/Bun
+node_modules/
+.build-check/
+coverage/
+*.log
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+opencode.json
+credentials.json
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
