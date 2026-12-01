@@ -9,6 +9,13 @@ import { buildChildPermissions } from "../core/child-permissions.mjs";
 import { acquireCloudSlot } from "../core/cross-process-cloud-slot.mjs";
 import { compatibilityMessage, isSupportedOpenCodeVersion } from "../core/host-compatibility.mjs";
 import { drainChildBeforeLeaseRelease } from "../core/child-drain.mjs";
+import { createModelRequestRouter } from "../core/model-request-router.mjs";
+import { startWindowsStoreRelay } from "../core/windows-store-relay-client.mjs";
+import {
+  acquireRemoteAdmission,
+  releaseRemoteAdmission,
+  startRemoteLeaseRenewal,
+} from "../core/remote-admission.mjs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +39,14 @@ type OrchestratorOptions = {
   health?: Record<string, any>;
   quotas?: Record<string, any>;
   globalCloudConcurrency?: number;
+  gatewayRelay?: {
+    enabled?: boolean;
+    upstreamBaseUrl?: string;
+    clientCertificateThumbprint?: string;
+    serverCertificateThumbprint?: string;
+    powershellPath?: string;
+    startupTimeoutMs?: number;
+  };
   [key: string]: unknown;
 };
 function objectOrEmpty(value: unknown): Record<string, any> {
@@ -171,8 +186,52 @@ export default Plugin.define({
     });
     registrations.push(addSkill);
 
-    let addTool;
+    const modelRequestRouter = createModelRequestRouter();
+    const retainedConcurrencyLeases = new Map<string, any>();
+    const modelRequestHookAvailable = typeof ctx.session?.hook === "function";
+    let windowsRelay: any;
+    let modelRequestHookRegistration: any;
+    let addTool: any;
     try {
+      const relayOptions = objectOrEmpty(options.gatewayRelay);
+      if (relayOptions.enabled === true && modelRequestHookAvailable) {
+        try {
+          windowsRelay = await startWindowsStoreRelay({
+            scriptPath: resolve(HERE, "../relay/windows-store-mtls-relay.ps1"),
+            upstreamBaseUrl: String(relayOptions.upstreamBaseUrl ?? ""),
+            clientCertificateThumbprint: String(relayOptions.clientCertificateThumbprint ?? ""),
+            serverCertificateThumbprint: String(relayOptions.serverCertificateThumbprint ?? ""),
+            powershellPath: typeof relayOptions.powershellPath === "string" ? relayOptions.powershellPath : undefined,
+            startupTimeoutMs: Number(relayOptions.startupTimeoutMs ?? 15000),
+            onTelemetry: (line: string) => console.info("[SMO relay] " + line),
+          });
+          await windowsRelay.healthCheck();
+          const gatewayHealth = await windowsRelay.gatewayHealth();
+          if (
+            gatewayHealth?.service_operational !== true ||
+            gatewayHealth?.direct_strata_bypass_blocked !== true ||
+            gatewayHealth?.production_ready !== true
+          ) {
+            throw new Error("Serenity gateway health did not prove production readiness and direct-Strata bypass prevention");
+          }
+        } catch (error) {
+          try { await windowsRelay?.stop(); } catch {}
+          windowsRelay = undefined;
+          console.error(
+            "SMO mTLS gateway unavailable; local models are excluded and direct Strata fallback is prohibited: " +
+            (error instanceof Error ? error.message : String(error)),
+          );
+        }
+      }
+
+      if (modelRequestHookAvailable) {
+        modelRequestHookRegistration = await ctx.session.hook("model.request", (event: any) => {
+          modelRequestRouter.apply(event);
+        });
+      } else {
+        console.warn("OpenCode model.request hook is unavailable in this host context; local model delegation is disabled.");
+      }
+
       addTool = await ctx.tool.transform((editor) => {
       // OpenCode's native task/subagent tools can spawn children outside the
       // global local-model lease. Remove both known IDs so all delegation must
@@ -214,9 +273,13 @@ export default Plugin.define({
             const agent = selectAgent(agents, input.task, input.agentID);
             const allowMetered = options.allowMetered === true;
             const dataClass = objectOrEmpty(options.dataClassByTask)[input.task] ?? options.defaultDataClass ?? "internal";
+            const eligibleCandidates = inventory.candidates.filter((candidate: any) => {
+              const localCandidate = candidate.billing === BILLING.LOCAL && candidate.execution === "local";
+              return !localCandidate || Boolean(windowsRelay && modelRequestHookAvailable);
+            });
             const ranking = rankModels({
               task: input.task,
-              candidates: inventory.candidates,
+              candidates: eligibleCandidates,
               dataClass,
               requiredContextTokens: input.requiredContextTokens ?? 0,
               requiredOutputTokens: input.requiredOutputTokens ?? 0,
@@ -239,6 +302,9 @@ export default Plugin.define({
             if (!chosen) throw new Error("Selected model disappeared from the inventory snapshot");
 
             const isLocal = chosen.billing === BILLING.LOCAL && chosen.execution === "local";
+            if (isLocal && (!windowsRelay || !modelRequestHookAvailable)) {
+              throw new Error("Local model delegation blocked: the Serenity mTLS gateway is not ready. Direct Strata access is never used as a fallback.");
+            }
             const providerPolicy = objectOrEmpty(options.providerPolicy)[chosen.provider] ?? {};
             const modelPolicy = objectOrEmpty(options.modelPolicy)[chosen.id] ?? {};
             const maxConcurrent = isLocal ? 1 : (modelPolicy.maxConcurrent ?? providerPolicy.maxConcurrent ?? 1);
@@ -256,6 +322,9 @@ export default Plugin.define({
                 });
             let childID: string | undefined;
             let abortHandler: (() => void) | undefined;
+            let remoteLease: any;
+            let routeRegistration: any;
+            let renewal: any;
             let promptAttempted = false;
             let completed = false;
             try {
@@ -276,6 +345,39 @@ export default Plugin.define({
                 sessionID: childID,
                 permissions: childPermissions,
               });
+
+              if (isLocal) {
+                remoteLease = await acquireRemoteAdmission({
+                  relay: windowsRelay,
+                  sessionID: childID,
+                  modelID: chosen.modelID,
+                  signal,
+                  ttlSeconds: 90,
+                });
+                routeRegistration = modelRequestRouter.register(childID, {
+                  providerID: chosen.provider,
+                  modelID: chosen.modelID,
+                  baseURL: windowsRelay.baseURL,
+                  token: windowsRelay.token,
+                  lease: remoteLease,
+                });
+                renewal = startRemoteLeaseRenewal({
+                  relay: windowsRelay,
+                  sessionID: childID,
+                  initialLease: remoteLease,
+                  ttlSeconds: 90,
+                  renewEveryMs: 30000,
+                  updateLease: (nextLease: any) => routeRegistration.updateLease(nextLease),
+                  onFailure: async (error: unknown) => {
+                    console.error(
+                      "SMO remote admission renewal failed; interrupting the child: " +
+                      (error instanceof Error ? error.message : String(error)),
+                    );
+                    await ctx.session.interrupt({ sessionID: childID!, resume: false }).catch(() => undefined);
+                  },
+                });
+              }
+
               abortHandler = () => {
                 void ctx.session.interrupt({ sessionID: childID!, resume: false }).catch(() => undefined);
               };
@@ -287,6 +389,9 @@ export default Plugin.define({
               await ctx.session.prompt({ sessionID: childID, text: input.prompt });
               await ctx.session.wait({ sessionID: childID });
               if (signal.aborted) throw abortError();
+              if (renewal?.failure) {
+                throw new Error("Remote admission renewal failed; child output is not accepted as a successful delegated result");
+              }
 
               const childContext = await ctx.session.context({ sessionID: childID });
               const output = extractAssistantText(childContext);
@@ -307,18 +412,43 @@ export default Plugin.define({
             } finally {
               if (abortHandler) signal.removeEventListener("abort", abortHandler);
               if (childID && !promptAttempted) {
-                // A child created but never prompted is an orphan; remove it.
+                // A child created but never prompted is not allowed to outlive
+                // its admission; remove it and release any grant below.
                 await ctx.session.remove({ sessionID: childID }).catch(() => undefined);
               } else if (childID && !completed) {
-                // A prompt may have been admitted even if its request failed.
-                // Stop and drain it before releasing the model lease.
+                // Never release either local or authoritative admission until
+                // OpenCode confirms that the child has reached a terminal state.
                 const drained = await drainChildBeforeLeaseRelease(ctx.session, childID);
                 if (!drained) {
-                  // Throw from finally so the outer handler reports failure.
-                  // Crucially, do not release the lease: a child may still run.
-                  throw new Error("Child termination is unconfirmed; admission lease retained. Verify the child has stopped before owner recovery.");
+                  retainedConcurrencyLeases.set(childID, {
+                    lease, remoteLease, routeRegistration, renewal,
+                  });
+                  // Keep the route hook and heartbeat alive. Plugin cleanup
+                  // detects this route and refuses to remove the safety hook.
+                  throw new Error("Child termination is unconfirmed; local and remote admission retained. Owner recovery is required.");
                 }
               }
+
+              if (renewal) await renewal.stop();
+              if (routeRegistration) routeRegistration.dispose();
+
+              if (remoteLease && childID) {
+                const finalLease = renewal?.lease ?? remoteLease;
+                try {
+                  await releaseRemoteAdmission({
+                    relay: windowsRelay,
+                    sessionID: childID,
+                    lease: finalLease,
+                  });
+                } catch (error) {
+                  retainedConcurrencyLeases.set(childID, { lease, remoteLease: finalLease });
+                  throw new Error(
+                    "Child is stopped but Serenity lease release was not confirmed; local slot retained. Owner recovery is required: " +
+                    (error instanceof Error ? error.message : String(error)),
+                  );
+                }
+              }
+
               await lease.release();
             }
           } catch (cause) {
@@ -330,13 +460,25 @@ export default Plugin.define({
       });
       });
     } catch (error) {
+      await modelRequestHookRegistration?.dispose?.();
       await addSkill.dispose();
+      try { await windowsRelay?.stop(); } catch {}
       throw error;
     }
     registrations.push(addTool);
 
     return async () => {
-      for (const registration of registrations.reverse()) await registration.dispose();
+      await addTool.dispose();
+      if (modelRequestRouter.size > 0) {
+        await addSkill.dispose();
+        console.error(
+          "SMO cleanup retained the model.request safety hook and mTLS relay because one or more admitted child sessions have not been confirmed drained.",
+        );
+        return;
+      }
+      await modelRequestHookRegistration?.dispose?.();
+      await addSkill.dispose();
+      await windowsRelay?.stop();
     };
   },
 });

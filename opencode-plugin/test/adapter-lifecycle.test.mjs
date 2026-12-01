@@ -48,9 +48,17 @@ test("enabled setup registers skills, removes native delegation paths, and dispo
   const tools = [];
   const removedTools = [];
   const disposed = [];
+  const modelHooks = [];
   const ctx = {
     app: { version: "2.4.2" },
     options: { enabled: true },
+    session: {
+      hook: async (name, callback) => {
+        assert.equal(name, "model.request");
+        modelHooks.push(callback);
+        return { dispose: async () => disposed.push("model.request") };
+      },
+    },
     agent: { get: async ({ agentID }) => ({ id: agentID, mode: "subagent" }) },
     skill: {
       transform: async (callback) => {
@@ -77,6 +85,8 @@ test("enabled setup registers skills, removes native delegation paths, and dispo
   ]);
   assert.ok(skills.every((skill) => skill.autoinvoke === false && skill.content.length > 0));
   assert.equal(tools.length, 1);
+  assert.equal(modelHooks.length, 1);
+  assert.equal(typeof modelHooks[0], "function");
   assert.equal(tools[0].name, "orchestrate_delegate");
   assert.deepEqual(removedTools, ["task", "subagent"]);
   assert.equal(typeof tools[0].execute, "function");
@@ -88,7 +98,7 @@ test("enabled setup registers skills, removes native delegation paths, and dispo
     /Nested delegation is disabled/,
   );
   await cleanup();
-  assert.deepEqual(disposed, ["tools", "skills"]);
+  assert.deepEqual(disposed, ["tools", "model.request", "skills"]);
 });
 
 test("tool registration failure rolls back the already-registered skills", async () => {

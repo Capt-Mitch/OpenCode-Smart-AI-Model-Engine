@@ -98,6 +98,50 @@ export function validateRoutingConfig(options = {}) {
     add(errors, "options.globalCloudConcurrency", "must be an integer from 1 to 16");
   if (options.allowMetered !== undefined && typeof options.allowMetered !== "boolean")
     add(errors, "options.allowMetered", "must be boolean");
+  if (options.gatewayRelay !== undefined) {
+    const relay = options.gatewayRelay;
+    const relayPath = "options.gatewayRelay";
+    const allowedRelayKeys = new Set([
+      "enabled", "upstreamBaseUrl", "clientCertificateThumbprint",
+      "serverCertificateThumbprint", "powershellPath", "startupTimeoutMs",
+    ]);
+    if (!isRecord(relay)) add(errors, relayPath, "must be an object");
+    else {
+      for (const key of Object.keys(relay)) {
+        if (!allowedRelayKeys.has(key)) add(errors, relayPath + "." + key, "unsupported gateway relay option");
+      }
+      if (relay.enabled !== undefined && typeof relay.enabled !== "boolean")
+        add(errors, relayPath + ".enabled", "must be boolean");
+      if (relay.upstreamBaseUrl !== undefined) {
+        let valid = false;
+        try {
+          const url = new URL(relay.upstreamBaseUrl);
+          const octets = url.hostname.split(".").map(Number);
+          valid = typeof relay.upstreamBaseUrl === "string" &&
+            url.protocol === "https:" && !url.username && !url.password &&
+            !url.search && !url.hash && (url.pathname === "/" || url.pathname === "") &&
+            octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) &&
+            octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127 && url.port === "7443";
+        } catch {}
+        if (!valid) add(errors, relayPath + ".upstreamBaseUrl", "must be a bare HTTPS origin on a 100.64.0.0/10 Tailscale IPv4 address at port 7443");
+      }
+      for (const key of ["clientCertificateThumbprint", "serverCertificateThumbprint"]) {
+        if (relay[key] !== undefined && (typeof relay[key] !== "string" || !/^[a-f0-9]{40}$/i.test(relay[key].replace(/\s/g, ""))))
+          add(errors, relayPath + "." + key, "must be a 40-character certificate thumbprint");
+      }
+      if (relay.powershellPath !== undefined &&
+          (typeof relay.powershellPath !== "string" || relay.powershellPath.length === 0 || relay.powershellPath.length > 512))
+        add(errors, relayPath + ".powershellPath", "must be a non-empty path no longer than 512 characters");
+      if (relay.startupTimeoutMs !== undefined &&
+          (!Number.isSafeInteger(relay.startupTimeoutMs) || relay.startupTimeoutMs < 1000 || relay.startupTimeoutMs > 60000))
+        add(errors, relayPath + ".startupTimeoutMs", "must be an integer from 1000 to 60000");
+      if (relay.enabled === true) {
+        for (const key of ["upstreamBaseUrl", "clientCertificateThumbprint", "serverCertificateThumbprint"]) {
+          if (relay[key] === undefined) add(errors, relayPath + "." + key, "is required when gateway relay is enabled");
+        }
+      }
+    }
+  }
   const evaluations = options.evaluations;
   if (evaluations !== undefined) {
     if (!isRecord(evaluations)) add(errors, "options.evaluations", "must be an object keyed by provider/model ID");

@@ -5,100 +5,350 @@
   "type": "object",
   "additionalProperties": true,
   "properties": {
-    "enabled": { "type": "boolean", "default": false },
-    "allowMetered": { "type": "boolean", "default": false },
-    "globalCloudConcurrency": { "type": "integer", "minimum": 1, "maximum": 16, "default": 4 },
-    "defaultDataClass": { "$ref": "#/$defs/dataClass", "default": "internal" },
+    "enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "allowMetered": {
+      "type": "boolean",
+      "default": false
+    },
+    "globalCloudConcurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "default": 4
+    },
+    "defaultDataClass": {
+      "$ref": "#/$defs/dataClass",
+      "default": "internal"
+    },
     "dataClassByTask": {
       "type": "object",
-      "propertyNames": { "enum": ["research", "architecture", "review", "reasoning", "coding", "debugging", "testing", "routine"] },
-      "additionalProperties": { "$ref": "#/$defs/dataClass" }
+      "propertyNames": {
+        "enum": [
+          "research",
+          "architecture",
+          "review",
+          "reasoning",
+          "coding",
+          "debugging",
+          "testing",
+          "routine"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/dataClass"
+      }
     },
-    "providerPolicy": { "$ref": "#/$defs/policyMap" },
-    "modelPolicy": { "$ref": "#/$defs/policyMap" },
-    "evaluations": { "$ref": "#/$defs/evaluationMap" },
-    "health": { "$ref": "#/$defs/healthMap" },
-    "quotas": { "$ref": "#/$defs/quotaMap" }
+    "providerPolicy": {
+      "$ref": "#/$defs/policyMap"
+    },
+    "modelPolicy": {
+      "$ref": "#/$defs/policyMap"
+    },
+    "evaluations": {
+      "$ref": "#/$defs/evaluationMap"
+    },
+    "health": {
+      "$ref": "#/$defs/healthMap"
+    },
+    "quotas": {
+      "$ref": "#/$defs/quotaMap"
+    },
+    "gatewayRelay": {
+      "$ref": "#/$defs/gatewayRelay"
+    }
   },
   "$defs": {
-    "dataClass": { "enum": ["public", "internal", "confidential", "secret"] },
+    "dataClass": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "secret"
+      ]
+    },
     "quota": {
       "type": "object",
-      "required": ["status"],
+      "required": [
+        "status"
+      ],
       "properties": {
-        "status": { "enum": ["available", "unknown", "exhausted"] },
-        "observedAt": { "type": "string", "format": "date-time" },
-        "resetAt": { "type": "string", "format": "date-time" },
-        "remainingTokens": { "type": "number", "minimum": 0 },
-        "dailyTokenLimit": { "type": "number", "minimum": 0 }
+        "status": {
+          "enum": [
+            "available",
+            "unknown",
+            "exhausted"
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resetAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "remainingTokens": {
+          "type": "number",
+          "minimum": 0
+        },
+        "dailyTokenLimit": {
+          "type": "number",
+          "minimum": 0
+        }
       },
-      "allOf": [{
-        "if": { "properties": { "status": { "const": "available" } }, "required": ["status"] },
-        "then": { "required": ["observedAt"] }
-      }],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "available"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "observedAt"
+            ]
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "policy": {
       "type": "object",
       "properties": {
-        "billing": { "enum": ["included_subscription", "free", "local", "metered"] },
-        "execution": { "enum": ["cloud", "local"] },
-        "availability": { "enum": ["available", "unknown", "unavailable"] },
-        "allowedDataClasses": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/dataClass" } },
-        "maxConcurrent": { "type": "integer", "minimum": 1, "maximum": 32 },
-        "providerPriority": { "type": "integer", "minimum": 0, "maximum": 100, "default": 100 },
-        "allowedTasks": { "type": "array", "items": { "enum": ["research", "architecture", "review", "reasoning", "coding", "debugging", "testing", "routine"] }, "minItems": 1, "uniqueItems": true },
-        "noPaidOverageConfirmed": { "type": "boolean", "default": false },
-        "paidOverageRisk": { "type": "boolean", "default": false },
+        "billing": {
+          "enum": [
+            "included_subscription",
+            "free",
+            "local",
+            "metered"
+          ]
+        },
+        "execution": {
+          "enum": [
+            "cloud",
+            "local"
+          ]
+        },
+        "availability": {
+          "enum": [
+            "available",
+            "unknown",
+            "unavailable"
+          ]
+        },
+        "allowedDataClasses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dataClass"
+          }
+        },
+        "maxConcurrent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "providerPriority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 100
+        },
+        "allowedTasks": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "research",
+              "architecture",
+              "review",
+              "reasoning",
+              "coding",
+              "debugging",
+              "testing",
+              "routine"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "noPaidOverageConfirmed": {
+          "type": "boolean",
+          "default": false
+        },
+        "paidOverageRisk": {
+          "type": "boolean",
+          "default": false
+        },
         "verifiedCapabilities": {
           "type": "object",
           "properties": {
-            "tools": { "type": "boolean" },
-            "structuredOutput": { "type": "boolean" },
-            "streaming": { "type": "boolean" }
+            "tools": {
+              "type": "boolean"
+            },
+            "structuredOutput": {
+              "type": "boolean"
+            },
+            "streaming": {
+              "type": "boolean"
+            }
           },
           "additionalProperties": false
         },
-        "quota": { "$ref": "#/$defs/quota" }
+        "quota": {
+          "$ref": "#/$defs/quota"
+        }
       },
       "allOf": [
         {
-          "if": { "properties": { "billing": { "const": "local" } }, "required": ["billing"] },
-          "then": { "properties": { "execution": { "const": "local" } }, "required": ["execution"] }
+          "if": {
+            "properties": {
+              "billing": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "billing"
+            ]
+          },
+          "then": {
+            "properties": {
+              "execution": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "execution"
+            ]
+          }
         },
         {
-          "if": { "properties": { "execution": { "const": "local" } }, "required": ["execution"] },
-          "then": { "properties": { "billing": { "const": "local" } }, "required": ["billing"] }
+          "if": {
+            "properties": {
+              "execution": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "execution"
+            ]
+          },
+          "then": {
+            "properties": {
+              "billing": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "billing"
+            ]
+          }
         }
       ],
       "additionalProperties": false
     },
     "policyMap": {
       "type": "object",
-      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
-      "additionalProperties": { "$ref": "#/$defs/policy" }
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/policy"
+      }
     },
     "evaluation": {
       "type": "object",
       "properties": {
         "taskScores": {
           "type": "object",
-          "propertyNames": { "enum": ["research", "architecture", "review", "reasoning", "coding", "debugging", "testing", "routine"] },
-          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+          "propertyNames": {
+            "enum": [
+              "research",
+              "architecture",
+              "review",
+              "reasoning",
+              "coding",
+              "debugging",
+              "testing",
+              "routine"
+            ]
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
         },
         "qualityEvidence": {
           "type": "object",
-          "required": ["status", "suiteVersion", "runId", "modelRevision", "sampleCount", "taskSampleCounts", "artifactSha256", "tasks", "evaluatedAt"],
+          "required": [
+            "status",
+            "suiteVersion",
+            "runId",
+            "modelRevision",
+            "sampleCount",
+            "taskSampleCounts",
+            "artifactSha256",
+            "tasks",
+            "evaluatedAt"
+          ],
           "properties": {
-            "status": { "const": "verified" },
-            "suiteVersion": { "const": "smo-benchmark-v1" },
-            "runId": { "type": "string", "minLength": 1 },
-            "modelRevision": { "type": "string", "minLength": 1 },
-            "sampleCount": { "type": "integer", "minimum": 12 },
-            "taskSampleCounts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 12 } },
-            "artifactSha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
-            "tasks": { "type": "array", "uniqueItems": true, "items": { "enum": ["research", "architecture", "review", "reasoning", "coding", "debugging", "testing", "routine"] } },
-            "evaluatedAt": { "type": "string", "format": "date-time" }
+            "status": {
+              "const": "verified"
+            },
+            "suiteVersion": {
+              "const": "smo-benchmark-v1"
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "modelRevision": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sampleCount": {
+              "type": "integer",
+              "minimum": 12
+            },
+            "taskSampleCounts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 12
+              }
+            },
+            "artifactSha256": {
+              "type": "string",
+              "pattern": "^[A-Fa-f0-9]{64}$"
+            },
+            "tasks": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "research",
+                  "architecture",
+                  "review",
+                  "reasoning",
+                  "coding",
+                  "debugging",
+                  "testing",
+                  "routine"
+                ]
+              }
+            },
+            "evaluatedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
           },
           "additionalProperties": false
         }
@@ -107,25 +357,102 @@
     },
     "evaluationMap": {
       "type": "object",
-      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
-      "additionalProperties": { "$ref": "#/$defs/evaluation" }
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/evaluation"
+      }
     },
     "health": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "status": { "enum": ["healthy", "unhealthy", "unknown"] },
-          "reliability": { "type": "number", "minimum": 0, "maximum": 1 },
-          "toolReliability": { "type": "number", "minimum": 0, "maximum": 1 },
-          "latencyMs": { "type": "number", "minimum": 0 }
+          "status": {
+            "enum": [
+              "healthy",
+              "unhealthy",
+              "unknown"
+            ]
+          },
+          "reliability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "toolReliability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "latencyMs": {
+            "type": "number",
+            "minimum": 0
+          }
         },
         "additionalProperties": false
       }
     },
     "quotaMap": {
       "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/quota" }
+      "additionalProperties": {
+        "$ref": "#/$defs/quota"
+      }
+    },
+    "gatewayRelay": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "upstreamBaseUrl": {
+          "type": "string",
+          "pattern": "^https://100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.\\d{1,3}\\.\\d{1,3}:7443$"
+        },
+        "clientCertificateThumbprint": {
+          "type": "string",
+          "pattern": "^[A-Fa-f0-9]{40}$"
+        },
+        "serverCertificateThumbprint": {
+          "type": "string",
+          "pattern": "^[A-Fa-f0-9]{40}$"
+        },
+        "powershellPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "startupTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000,
+          "default": 15000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            },
+            "required": [
+              "enabled"
+            ]
+          },
+          "then": {
+            "required": [
+              "upstreamBaseUrl",
+              "clientCertificateThumbprint",
+              "serverCertificateThumbprint"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
     }
   }
 }

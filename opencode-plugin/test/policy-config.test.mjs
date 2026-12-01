@@ -113,3 +113,37 @@ test("global cloud concurrency must stay within the bounded owner policy", () =>
   const errors = validateRoutingConfig({ globalCloudConcurrency: 17 });
   assert.ok(errors.some((error) => error.path === "options.globalCloudConcurrency"));
 });
+
+
+test("gateway mTLS relay is disabled by default and requires a pinned Tailscale endpoint when enabled", () => {
+  assert.deepEqual(validateRoutingConfig({ gatewayRelay: { enabled: false } }), []);
+  assert.deepEqual(validateRoutingConfig({
+    gatewayRelay: {
+      enabled: true,
+      upstreamBaseUrl: "https://100.64.1.2:7443",
+      clientCertificateThumbprint: "a".repeat(40),
+      serverCertificateThumbprint: "b".repeat(40),
+      startupTimeoutMs: 15000,
+    },
+  }), []);
+  const missing = validateRoutingConfig({ gatewayRelay: { enabled: true } });
+  assert.ok(missing.some((error) => error.path.endsWith("upstreamBaseUrl")));
+  assert.ok(missing.some((error) => error.path.endsWith("clientCertificateThumbprint")));
+  assert.ok(missing.some((error) => error.path.endsWith("serverCertificateThumbprint")));
+});
+
+test("gateway relay rejects non-Tailscale endpoints, malformed thumbprints, and stored secrets", () => {
+  const errors = validateRoutingConfig({
+    gatewayRelay: {
+      enabled: true,
+      upstreamBaseUrl: "http://192.168.1.2:8081",
+      clientCertificateThumbprint: "not-a-thumbprint",
+      serverCertificateThumbprint: "b".repeat(40),
+      clientCertificatePassword: "never-store",
+    },
+  });
+  assert.ok(errors.some((error) => error.path.endsWith("upstreamBaseUrl")));
+  assert.ok(errors.some((error) => error.path.endsWith("clientCertificateThumbprint")));
+  assert.ok(errors.some((error) => error.message.includes("secrets and credentials")));
+  assert.ok(errors.some((error) => error.message.includes("unsupported gateway relay option")));
+});

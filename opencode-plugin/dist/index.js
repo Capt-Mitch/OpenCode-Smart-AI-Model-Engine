@@ -725,6 +725,52 @@ function validateRoutingConfig(options = {}) {
     add(errors, "options.globalCloudConcurrency", "must be an integer from 1 to 16");
   if (options.allowMetered !== undefined && typeof options.allowMetered !== "boolean")
     add(errors, "options.allowMetered", "must be boolean");
+  if (options.gatewayRelay !== undefined) {
+    const relay = options.gatewayRelay;
+    const relayPath = "options.gatewayRelay";
+    const allowedRelayKeys = new Set([
+      "enabled",
+      "upstreamBaseUrl",
+      "clientCertificateThumbprint",
+      "serverCertificateThumbprint",
+      "powershellPath",
+      "startupTimeoutMs"
+    ]);
+    if (!isRecord(relay))
+      add(errors, relayPath, "must be an object");
+    else {
+      for (const key of Object.keys(relay)) {
+        if (!allowedRelayKeys.has(key))
+          add(errors, relayPath + "." + key, "unsupported gateway relay option");
+      }
+      if (relay.enabled !== undefined && typeof relay.enabled !== "boolean")
+        add(errors, relayPath + ".enabled", "must be boolean");
+      if (relay.upstreamBaseUrl !== undefined) {
+        let valid = false;
+        try {
+          const url = new URL(relay.upstreamBaseUrl);
+          const octets = url.hostname.split(".").map(Number);
+          valid = typeof relay.upstreamBaseUrl === "string" && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && (url.pathname === "/" || url.pathname === "") && octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127 && url.port === "7443";
+        } catch {}
+        if (!valid)
+          add(errors, relayPath + ".upstreamBaseUrl", "must be a bare HTTPS origin on a 100.64.0.0/10 Tailscale IPv4 address at port 7443");
+      }
+      for (const key of ["clientCertificateThumbprint", "serverCertificateThumbprint"]) {
+        if (relay[key] !== undefined && (typeof relay[key] !== "string" || !/^[a-f0-9]{40}$/i.test(relay[key].replace(/\s/g, ""))))
+          add(errors, relayPath + "." + key, "must be a 40-character certificate thumbprint");
+      }
+      if (relay.powershellPath !== undefined && (typeof relay.powershellPath !== "string" || relay.powershellPath.length === 0 || relay.powershellPath.length > 512))
+        add(errors, relayPath + ".powershellPath", "must be a non-empty path no longer than 512 characters");
+      if (relay.startupTimeoutMs !== undefined && (!Number.isSafeInteger(relay.startupTimeoutMs) || relay.startupTimeoutMs < 1000 || relay.startupTimeoutMs > 60000))
+        add(errors, relayPath + ".startupTimeoutMs", "must be an integer from 1000 to 60000");
+      if (relay.enabled === true) {
+        for (const key of ["upstreamBaseUrl", "clientCertificateThumbprint", "serverCertificateThumbprint"]) {
+          if (relay[key] === undefined)
+            add(errors, relayPath + "." + key, "is required when gateway relay is enabled");
+        }
+      }
+    }
+  }
   const evaluations = options.evaluations;
   if (evaluations !== undefined) {
     if (!isRecord(evaluations))
@@ -1009,6 +1055,607 @@ async function drainChildBeforeLeaseRelease(session, sessionID, logger = console
   }
 }
 
+// core/model-request-router.mjs
+var HEADER_NAMES = Object.freeze({
+  relayToken: "X-SMO-Relay-Token",
+  leaseID: "X-Jarvis-Lease-ID",
+  sessionID: "X-Jarvis-Session-ID",
+  fence: "X-Jarvis-Fence",
+  capability: "X-Jarvis-Capability"
+});
+function assertNonEmpty(value, name) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096) {
+    throw new TypeError(name + " must be a non-empty bounded string");
+  }
+}
+function validateLease(lease) {
+  if (!lease || lease.status !== "granted")
+    throw new Error("A granted remote admission lease is required");
+  assertNonEmpty(lease.lease_id, "lease_id");
+  assertNonEmpty(lease.capability, "capability");
+  if (!Number.isSafeInteger(lease.fence) || lease.fence < 1) {
+    throw new TypeError("fence must be a positive safe integer");
+  }
+}
+function createModelRequestRouter() {
+  const routes = new Map;
+  function register(sessionID, route) {
+    assertNonEmpty(sessionID, "sessionID");
+    if (routes.has(sessionID))
+      throw new Error("A model-request route already exists for this child session");
+    if (!route || typeof route !== "object")
+      throw new TypeError("route is required");
+    assertNonEmpty(route.providerID, "providerID");
+    assertNonEmpty(route.modelID, "modelID");
+    assertNonEmpty(route.baseURL, "baseURL");
+    assertNonEmpty(route.token, "relay token");
+    validateLease(route.lease);
+    const record = {
+      providerID: route.providerID,
+      modelID: route.modelID,
+      baseURL: route.baseURL,
+      token: route.token,
+      clientSessionID: sessionID,
+      lease: { ...route.lease }
+    };
+    routes.set(sessionID, record);
+    let active = true;
+    return Object.freeze({
+      updateLease(nextLease) {
+        if (!active)
+          throw new Error("Cannot update a removed model-request route");
+        validateLease(nextLease);
+        record.lease = { ...nextLease };
+      },
+      dispose() {
+        if (!active)
+          return false;
+        active = false;
+        return routes.delete(sessionID);
+      }
+    });
+  }
+  function apply(event) {
+    if (!event || typeof event !== "object")
+      throw new TypeError("model.request event is required");
+    const route = routes.get(event.sessionID);
+    if (!route)
+      return false;
+    if (event.kind !== "chat") {
+      throw new Error("The SMO gateway does not support model request kind '" + String(event.kind) + "'");
+    }
+    if (event.model?.providerID !== route.providerID || event.model?.id !== route.modelID) {
+      throw new Error("Child model identity changed after admission; refusing direct or mismatched routing");
+    }
+    if (!event.headers || typeof event.headers !== "object" || Array.isArray(event.headers)) {
+      throw new Error("OpenCode model.request did not provide a mutable headers object");
+    }
+    event.baseURL = route.baseURL;
+    event.headers[HEADER_NAMES.relayToken] = route.token;
+    event.headers[HEADER_NAMES.leaseID] = route.lease.lease_id;
+    event.headers[HEADER_NAMES.sessionID] = route.clientSessionID;
+    event.headers[HEADER_NAMES.fence] = String(route.lease.fence);
+    event.headers[HEADER_NAMES.capability] = route.lease.capability;
+    return true;
+  }
+  return Object.freeze({
+    register,
+    apply,
+    has(sessionID) {
+      return routes.has(sessionID);
+    },
+    get size() {
+      return routes.size;
+    },
+    disposeAll() {
+      const count = routes.size;
+      routes.clear();
+      return count;
+    }
+  });
+}
+
+// core/windows-store-relay-client.mjs
+import { randomBytes } from "crypto";
+import { spawn as nodeSpawn } from "child_process";
+import { mkdtemp, rm as rm2, writeFile as writeFile2 } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import { createInterface } from "readline";
+import { isIP } from "net";
+var CONTROL_POSTS = new Set([
+  "/v1/smo/admit",
+  "/v1/smo/renew",
+  "/v1/smo/release",
+  "/v1/smo/cancel"
+]);
+var TICKET_PATH = /^\/v1\/smo\/tickets\/[A-Za-z0-9_-]{16,96}$/;
+function validateProductionEndpoint(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new TypeError("gatewayRelay.upstreamBaseUrl must be a valid HTTPS origin");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/" && url.pathname !== "") {
+    throw new TypeError("gatewayRelay upstream must be a bare HTTPS origin");
+  }
+  if (isIP(url.hostname) !== 4)
+    throw new TypeError("gatewayRelay upstream must use the Serenity Tailscale IPv4 address");
+  const octets = url.hostname.split(".").map(Number);
+  if (octets[0] !== 100 || octets[1] < 64 || octets[1] > 127 || url.port !== "7443") {
+    throw new TypeError("gatewayRelay upstream must be a 100.64.0.0/10 Tailscale address on port 7443");
+  }
+  return url.origin;
+}
+function validateThumbprint(value, name) {
+  if (typeof value !== "string" || !/^[A-Fa-f0-9]{40}$/.test(value.replace(/\s/g, ""))) {
+    throw new TypeError(name + " must be a SHA-1 certificate thumbprint");
+  }
+  return value.replace(/\s/g, "").toUpperCase();
+}
+function waitForExit(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null)
+      return resolve();
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Windows relay did not stop within the shutdown deadline"));
+    }, timeoutMs);
+    const onExit = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      child.removeListener("exit", onExit);
+      child.removeListener("error", onError);
+    }
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
+}
+async function startWindowsStoreRelay({
+  scriptPath,
+  upstreamBaseUrl,
+  clientCertificateThumbprint,
+  serverCertificateThumbprint,
+  powershellPath = "powershell.exe",
+  startupTimeoutMs = 15000,
+  onTelemetry,
+  spawn = nodeSpawn
+} = {}) {
+  if (process.platform !== "win32")
+    throw new Error("The Windows certificate-store relay is available only on Windows");
+  if (typeof scriptPath !== "string" || !scriptPath)
+    throw new TypeError("relay scriptPath is required");
+  const upstream = validateProductionEndpoint(upstreamBaseUrl);
+  const clientThumbprint = validateThumbprint(clientCertificateThumbprint, "clientCertificateThumbprint");
+  const serverThumbprint = validateThumbprint(serverCertificateThumbprint, "serverCertificateThumbprint");
+  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs < 1000 || startupTimeoutMs > 60000) {
+    throw new TypeError("startupTimeoutMs must be between 1000 and 60000");
+  }
+  const token = randomBytes(32).toString("base64url");
+  const tempDirectory = await mkdtemp(join(tmpdir(), "smo-windows-relay-"));
+  const configPath = join(tempDirectory, "relay-config.json");
+  await writeFile2(configPath, JSON.stringify({
+    upstreamBaseUrl: upstream,
+    clientCertificateThumbprint: clientThumbprint,
+    serverCertificateThumbprint: serverThumbprint,
+    listenPort: 0
+  }), { encoding: "utf8", mode: 384 });
+  let child;
+  let readline;
+  let stderrTail = "";
+  let localBaseURL;
+  let stopped = false;
+  try {
+    child = spawn(powershellPath, [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      scriptPath,
+      "-ConfigPath",
+      configPath
+    ], {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    child.stderr.on("data", (chunk) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+    });
+    readline = createInterface({ input: child.stdout });
+    const startup = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Windows relay startup timed out")), startupTimeoutMs);
+      const onExit = (code, signal) => {
+        if (!localBaseURL)
+          reject(new Error("Windows relay exited before READY (code=" + code + ", signal=" + signal + "): " + stderrTail.slice(-1200)));
+      };
+      child.on("exit", onExit);
+      child.on("error", (error) => {
+        if (!localBaseURL)
+          reject(error);
+      });
+      readline.on("line", (line) => {
+        if (line.startsWith("READY ")) {
+          const port = Number(line.slice(6).trim());
+          if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+            reject(new Error("Windows relay returned an invalid loopback port"));
+            return;
+          }
+          localBaseURL = "http://127.0.0.1:" + port + "/v1";
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        if (line.startsWith("TELEMETRY ") && typeof onTelemetry === "function") {
+          try {
+            onTelemetry(line);
+          } catch {}
+        }
+      });
+    });
+    child.stdin.write(token + `
+`);
+    await startup;
+  } catch (error) {
+    try {
+      readline?.close();
+    } catch {}
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill();
+      } catch {}
+      try {
+        await waitForExit(child, 2000);
+      } catch {}
+    }
+    await rm2(tempDirectory, { recursive: true, force: true });
+    throw error;
+  }
+  const origin = localBaseURL.replace(/\/v1$/, "");
+  async function healthCheck() {
+    const response = await fetch(origin + "/health", {
+      method: "GET",
+      headers: { "X-SMO-Relay-Token": token },
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000)
+    });
+    if (!response.ok)
+      throw new Error("Windows relay health check failed: HTTP " + response.status);
+    const payload = await response.json();
+    if (payload?.ok !== true || payload?.transport !== "mtls" || payload?.listener !== "loopback") {
+      throw new Error("Windows relay returned an invalid health response");
+    }
+    return payload;
+  }
+  async function requestJson(path, { method, payload, sessionID, signal } = {}) {
+    const isPost = CONTROL_POSTS.has(path) && method === "POST";
+    const isTicket = method === "GET" && TICKET_PATH.test(path);
+    const isGatewayHealth = path === "/v1/smo/health" && method === "GET";
+    if (!isPost && !isTicket && !isGatewayHealth)
+      throw new TypeError("Unsupported SMO relay control route");
+    if (isPost && (!payload || typeof payload !== "object" || Array.isArray(payload))) {
+      throw new TypeError("Control request payload must be an object");
+    }
+    if (isTicket && (typeof sessionID !== "string" || !sessionID)) {
+      throw new TypeError("Ticket lookup requires the owning session ID");
+    }
+    const headers = {
+      "X-SMO-Relay-Token": token,
+      Accept: "application/json"
+    };
+    if (isTicket)
+      headers["X-Jarvis-Session-ID"] = sessionID;
+    if (isPost)
+      headers["Content-Type"] = "application/json";
+    const response = await fetch(origin + path, {
+      method,
+      headers,
+      body: isPost ? JSON.stringify(payload) : undefined,
+      cache: "no-store",
+      signal: signal ?? AbortSignal.timeout(1e4)
+    });
+    if (!response.ok)
+      throw new Error("SMO coordinator request failed: HTTP " + response.status);
+    return response.json();
+  }
+  async function gatewayHealth() {
+    return requestJson("/v1/smo/health", { method: "GET" });
+  }
+  async function stop() {
+    if (stopped)
+      return;
+    stopped = true;
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.stdin.write(`STOP
+`);
+        child.stdin.end();
+        try {
+          await waitForExit(child, 5000);
+        } catch {
+          try {
+            child.kill();
+          } catch {}
+          try {
+            await waitForExit(child, 2000);
+          } catch {}
+        }
+      }
+    } finally {
+      try {
+        readline?.close();
+      } catch {}
+      await rm2(tempDirectory, { recursive: true, force: true });
+    }
+  }
+  return Object.freeze({
+    baseURL: localBaseURL,
+    token,
+    healthCheck,
+    requestJson,
+    gatewayHealth,
+    stop,
+    get stopped() {
+      return stopped;
+    }
+  });
+}
+
+// core/remote-admission.mjs
+import { randomUUID as randomUUID2 } from "crypto";
+var DEFAULT_TTL_SECONDS = 90;
+var MAX_TTL_SECONDS = 120;
+var DEFAULT_QUEUE_WAIT_MS = 6 * 60 * 60 * 1000;
+var DEFAULT_POLL_MS = 500;
+function abortError3() {
+  const error = new Error("Remote admission cancelled");
+  error.name = "AbortError";
+  return error;
+}
+function validateGrant(grant) {
+  if (!grant || grant.status !== "granted")
+    throw new Error("Coordinator did not return a granted lease");
+  if (typeof grant.lease_id !== "string" || !grant.lease_id)
+    throw new Error("Coordinator grant omitted lease_id");
+  if (typeof grant.capability !== "string" || !grant.capability)
+    throw new Error("Coordinator grant omitted capability");
+  if (!Number.isSafeInteger(grant.fence) || grant.fence < 1)
+    throw new Error("Coordinator grant has an invalid fencing token");
+  return grant;
+}
+async function delay2(ms, signal) {
+  if (signal?.aborted)
+    return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      signal?.removeEventListener("abort", aborted);
+      resolve();
+    }
+    function aborted() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      resolve();
+    }
+    signal?.addEventListener("abort", aborted, { once: true });
+  });
+}
+async function releaseBestEffort(relay, sessionID, grant) {
+  try {
+    const result = await relay.requestJson("/v1/smo/release", {
+      method: "POST",
+      payload: {
+        session_id: sessionID,
+        lease_id: grant.lease_id,
+        fence: grant.fence,
+        capability: grant.capability
+      }
+    });
+    return result?.released === true;
+  } catch {
+    return false;
+  }
+}
+async function cancelAndReconcile(relay, sessionID, payload, ticketID) {
+  if (ticketID) {
+    await relay.requestJson("/v1/smo/cancel", {
+      method: "POST",
+      payload: { session_id: sessionID, ticket_id: ticketID }
+    });
+  }
+  const current = await relay.requestJson("/v1/smo/admit", {
+    method: "POST",
+    payload
+  });
+  if (current?.status === "granted") {
+    validateGrant(current);
+    const released = await releaseBestEffort(relay, sessionID, current);
+    if (!released)
+      throw new Error("Admission was granted during cancellation but release could not be confirmed; owner recovery is required");
+  } else if (current?.status !== "cancelled" && current?.status !== "queued") {
+    throw new Error("Coordinator returned an ambiguous admission state during cancellation");
+  }
+}
+async function acquireRemoteAdmission({
+  relay,
+  sessionID,
+  modelID,
+  signal,
+  ttlSeconds = DEFAULT_TTL_SECONDS,
+  maxWaitMs = DEFAULT_QUEUE_WAIT_MS,
+  pollMs = DEFAULT_POLL_MS
+} = {}) {
+  if (!relay || typeof relay.requestJson !== "function")
+    throw new TypeError("An active mTLS relay is required");
+  if (typeof sessionID !== "string" || !sessionID)
+    throw new TypeError("sessionID is required");
+  if (typeof modelID !== "string" || !modelID)
+    throw new TypeError("modelID is required");
+  if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 10 || ttlSeconds > MAX_TTL_SECONDS) {
+    throw new TypeError("ttlSeconds must be between 10 and 120");
+  }
+  if (signal?.aborted)
+    throw abortError3();
+  const payload = {
+    session_id: sessionID,
+    model_id: modelID,
+    idempotency_key: randomUUID2(),
+    ttl_seconds: ttlSeconds
+  };
+  const initial = await relay.requestJson("/v1/smo/admit", {
+    method: "POST",
+    payload
+  });
+  if (initial?.status === "granted") {
+    const grant = validateGrant(initial);
+    if (signal?.aborted) {
+      const released = await releaseBestEffort(relay, sessionID, grant);
+      if (!released)
+        throw new Error("Cancelled admission could not be released; owner recovery is required");
+      throw abortError3();
+    }
+    return grant;
+  }
+  if (initial?.status !== "queued" || typeof initial.ticket_id !== "string") {
+    throw new Error("Coordinator returned an unsupported admission result");
+  }
+  const ticketID = initial.ticket_id;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      await cancelAndReconcile(relay, sessionID, payload, ticketID);
+      throw abortError3();
+    }
+    const ticket = await relay.requestJson("/v1/smo/tickets/" + ticketID, {
+      method: "GET",
+      sessionID
+    });
+    if (ticket?.state === "cancelled")
+      throw new Error("Coordinator queue ticket was cancelled");
+    if (ticket?.state === "granted") {
+      const promoted = await relay.requestJson("/v1/smo/admit", {
+        method: "POST",
+        payload
+      });
+      if (promoted?.status === "granted") {
+        const grant = validateGrant(promoted);
+        if (signal?.aborted) {
+          const released = await releaseBestEffort(relay, sessionID, grant);
+          if (!released)
+            throw new Error("Cancelled promoted admission could not be released; owner recovery is required");
+          throw abortError3();
+        }
+        return grant;
+      }
+      if (promoted?.status !== "queued")
+        throw new Error("Promoted queue ticket did not resolve to a lease");
+    }
+    await delay2(pollMs);
+  }
+  await cancelAndReconcile(relay, sessionID, payload, ticketID);
+  throw new Error("Timed out waiting for the Serenity admission queue; the ticket was cancelled or reconciled");
+}
+async function renewRemoteAdmission({
+  relay,
+  sessionID,
+  lease,
+  ttlSeconds = DEFAULT_TTL_SECONDS
+} = {}) {
+  validateGrant(lease);
+  const renewed = await relay.requestJson("/v1/smo/renew", {
+    method: "POST",
+    payload: {
+      session_id: sessionID,
+      lease_id: lease.lease_id,
+      fence: lease.fence,
+      capability: lease.capability,
+      ttl_seconds: ttlSeconds
+    }
+  });
+  return validateGrant(renewed);
+}
+async function releaseRemoteAdmission({ relay, sessionID, lease } = {}) {
+  validateGrant(lease);
+  const result = await relay.requestJson("/v1/smo/release", {
+    method: "POST",
+    payload: {
+      session_id: sessionID,
+      lease_id: lease.lease_id,
+      fence: lease.fence,
+      capability: lease.capability
+    }
+  });
+  if (result?.released !== true)
+    throw new Error("Coordinator did not confirm lease release");
+  return result;
+}
+function startRemoteLeaseRenewal({
+  relay,
+  sessionID,
+  initialLease,
+  updateLease,
+  onFailure,
+  ttlSeconds = DEFAULT_TTL_SECONDS,
+  renewEveryMs = 30000
+} = {}) {
+  validateGrant(initialLease);
+  if (!Number.isSafeInteger(renewEveryMs) || renewEveryMs < 1 || renewEveryMs >= ttlSeconds * 1000) {
+    throw new TypeError("renewEveryMs must be positive and shorter than the lease TTL");
+  }
+  const controller = new AbortController;
+  let currentLease = initialLease;
+  let failure;
+  const done = (async () => {
+    while (!controller.signal.aborted) {
+      try {
+        await delay2(renewEveryMs, controller.signal);
+      } catch {
+        return;
+      }
+      if (controller.signal.aborted)
+        return;
+      try {
+        const renewed = await renewRemoteAdmission({
+          relay,
+          sessionID,
+          lease: currentLease,
+          ttlSeconds
+        });
+        currentLease = renewed;
+        if (typeof updateLease === "function")
+          updateLease(renewed);
+      } catch (error) {
+        failure = error;
+        try {
+          if (typeof onFailure === "function")
+            await onFailure(error);
+        } catch {}
+        return;
+      }
+    }
+  })();
+  return Object.freeze({
+    stop: async () => {
+      controller.abort();
+      await done;
+    },
+    get lease() {
+      return currentLease;
+    },
+    get failure() {
+      return failure;
+    }
+  });
+}
+
 // src/index.ts
 import { readFile as readFile2 } from "fs/promises";
 import { dirname, resolve } from "path";
@@ -1069,14 +1716,14 @@ function extractAssistantText(context) {
   }
   return "";
 }
-function abortError3() {
+function abortError4() {
   const error = new Error("Delegation cancelled");
   error.name = "AbortError";
   return error;
 }
-async function delay2(ms, signal) {
+async function delay3(ms, signal) {
   if (signal?.aborted)
-    throw abortError3();
+    throw abortError4();
   await new Promise((resolveDelay, reject) => {
     const timer = setTimeout(done, ms);
     function cleanup() {
@@ -1089,7 +1736,7 @@ async function delay2(ms, signal) {
     }
     function onAbort() {
       cleanup();
-      reject(abortError3());
+      reject(abortError4());
     }
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -1107,7 +1754,7 @@ async function acquireSlot({
   const maxWaitMs = 6 * 60 * 60 * 1000;
   while (Date.now() - started < maxWaitMs) {
     if (signal.aborted)
-      throw abortError3();
+      throw abortError4();
     for (let index = 1;index <= maxConcurrent; index++) {
       const slot = slotPrefix + "-" + index;
       const state = await CrossProcessLocalLease.inspect({ rootDirectory, slot });
@@ -1122,7 +1769,7 @@ async function acquireSlot({
           throw error;
       }
     }
-    await delay2(750, signal);
+    await delay3(750, signal);
   }
   throw new Error("Timed out waiting for an available model-concurrency slot");
 }
@@ -1173,8 +1820,45 @@ var src_default = Plugin.define({
       }
     });
     registrations.push(addSkill);
+    const modelRequestRouter = createModelRequestRouter();
+    const retainedConcurrencyLeases = new Map;
+    const modelRequestHookAvailable = typeof ctx.session?.hook === "function";
+    let windowsRelay;
+    let modelRequestHookRegistration;
     let addTool;
     try {
+      const relayOptions = objectOrEmpty(options.gatewayRelay);
+      if (relayOptions.enabled === true && modelRequestHookAvailable) {
+        try {
+          windowsRelay = await startWindowsStoreRelay({
+            scriptPath: resolve(HERE, "../relay/windows-store-mtls-relay.ps1"),
+            upstreamBaseUrl: String(relayOptions.upstreamBaseUrl ?? ""),
+            clientCertificateThumbprint: String(relayOptions.clientCertificateThumbprint ?? ""),
+            serverCertificateThumbprint: String(relayOptions.serverCertificateThumbprint ?? ""),
+            powershellPath: typeof relayOptions.powershellPath === "string" ? relayOptions.powershellPath : undefined,
+            startupTimeoutMs: Number(relayOptions.startupTimeoutMs ?? 15000),
+            onTelemetry: (line) => console.info("[SMO relay] " + line)
+          });
+          await windowsRelay.healthCheck();
+          const gatewayHealth = await windowsRelay.gatewayHealth();
+          if (gatewayHealth?.service_operational !== true || gatewayHealth?.direct_strata_bypass_blocked !== true || gatewayHealth?.production_ready !== true) {
+            throw new Error("Serenity gateway health did not prove production readiness and direct-Strata bypass prevention");
+          }
+        } catch (error) {
+          try {
+            await windowsRelay?.stop();
+          } catch {}
+          windowsRelay = undefined;
+          console.error("SMO mTLS gateway unavailable; local models are excluded and direct Strata fallback is prohibited: " + (error instanceof Error ? error.message : String(error)));
+        }
+      }
+      if (modelRequestHookAvailable) {
+        modelRequestHookRegistration = await ctx.session.hook("model.request", (event) => {
+          modelRequestRouter.apply(event);
+        });
+      } else {
+        console.warn("OpenCode model.request hook is unavailable in this host context; local model delegation is disabled.");
+      }
       addTool = await ctx.tool.transform((editor) => {
         editor.remove("task");
         editor.remove("subagent");
@@ -1204,7 +1888,7 @@ var src_default = Plugin.define({
               }
               const signal = toolContext.signal;
               if (signal.aborted)
-                throw abortError3();
+                throw abortError4();
               if (containsPotentialSecret(input.prompt))
                 throw new Error("Prompt appears to contain credentials or private-key material. Remove secrets before delegation.");
               const inventory = await buildCandidates(ctx, options);
@@ -1213,9 +1897,13 @@ var src_default = Plugin.define({
               const agent = selectAgent(agents, input.task, input.agentID);
               const allowMetered = options.allowMetered === true;
               const dataClass = objectOrEmpty(options.dataClassByTask)[input.task] ?? options.defaultDataClass ?? "internal";
+              const eligibleCandidates = inventory.candidates.filter((candidate) => {
+                const localCandidate = candidate.billing === BILLING.LOCAL && candidate.execution === "local";
+                return !localCandidate || Boolean(windowsRelay && modelRequestHookAvailable);
+              });
               const ranking = rankModels({
                 task: input.task,
-                candidates: inventory.candidates,
+                candidates: eligibleCandidates,
                 dataClass,
                 requiredContextTokens: input.requiredContextTokens ?? 0,
                 requiredOutputTokens: input.requiredOutputTokens ?? 0,
@@ -1236,6 +1924,9 @@ ${details}`);
               if (!chosen)
                 throw new Error("Selected model disappeared from the inventory snapshot");
               const isLocal = chosen.billing === BILLING.LOCAL && chosen.execution === "local";
+              if (isLocal && (!windowsRelay || !modelRequestHookAvailable)) {
+                throw new Error("Local model delegation blocked: the Serenity mTLS gateway is not ready. Direct Strata access is never used as a fallback.");
+              }
               const providerPolicy = objectOrEmpty(options.providerPolicy)[chosen.provider] ?? {};
               const modelPolicy = objectOrEmpty(options.modelPolicy)[chosen.id] ?? {};
               const maxConcurrent = isLocal ? 1 : modelPolicy.maxConcurrent ?? providerPolicy.maxConcurrent ?? 1;
@@ -1256,11 +1947,14 @@ ${details}`);
               });
               let childID;
               let abortHandler;
+              let remoteLease;
+              let routeRegistration;
+              let renewal;
               let promptAttempted = false;
               let completed = false;
               try {
                 if (signal.aborted)
-                  throw abortError3();
+                  throw abortError4();
                 const parentSession = await ctx.session.get({ sessionID: toolContext.sessionID });
                 const childPermissions = buildChildPermissions(parentSession.permissions, { isLocal, dataClass });
                 const child = await ctx.session.create({
@@ -1274,6 +1968,36 @@ ${details}`);
                   sessionID: childID,
                   permissions: childPermissions
                 });
+                if (isLocal) {
+                  remoteLease = await acquireRemoteAdmission({
+                    relay: windowsRelay,
+                    sessionID: childID,
+                    modelID: chosen.modelID,
+                    signal,
+                    ttlSeconds: 90
+                  });
+                  routeRegistration = modelRequestRouter.register(childID, {
+                    providerID: chosen.provider,
+                    modelID: chosen.modelID,
+                    baseURL: windowsRelay.baseURL,
+                    token: windowsRelay.token,
+                    lease: remoteLease
+                  });
+                  renewal = startRemoteLeaseRenewal({
+                    relay: windowsRelay,
+                    sessionID: childID,
+                    initialLease: remoteLease,
+                    ttlSeconds: 90,
+                    renewEveryMs: 30000,
+                    updateLease: (nextLease) => routeRegistration.updateLease(nextLease),
+                    onFailure: async (error) => {
+                      console.error("SMO remote admission renewal failed; interrupting the child: " + (error instanceof Error ? error.message : String(error)));
+                      await ctx.session.interrupt({ sessionID: childID, resume: false }).catch(() => {
+                        return;
+                      });
+                    }
+                  });
+                }
                 abortHandler = () => {
                   ctx.session.interrupt({ sessionID: childID, resume: false }).catch(() => {
                     return;
@@ -1281,12 +2005,15 @@ ${details}`);
                 };
                 signal.addEventListener("abort", abortHandler, { once: true });
                 if (signal.aborted)
-                  throw abortError3();
+                  throw abortError4();
                 promptAttempted = true;
                 await ctx.session.prompt({ sessionID: childID, text: input.prompt });
                 await ctx.session.wait({ sessionID: childID });
                 if (signal.aborted)
-                  throw abortError3();
+                  throw abortError4();
+                if (renewal?.failure) {
+                  throw new Error("Remote admission renewal failed; child output is not accepted as a successful delegated result");
+                }
                 const childContext = await ctx.session.context({ sessionID: childID });
                 const output = extractAssistantText(childContext);
                 completed = true;
@@ -1313,7 +2040,30 @@ ${details}`);
                 } else if (childID && !completed) {
                   const drained = await drainChildBeforeLeaseRelease(ctx.session, childID);
                   if (!drained) {
-                    throw new Error("Child termination is unconfirmed; admission lease retained. Verify the child has stopped before owner recovery.");
+                    retainedConcurrencyLeases.set(childID, {
+                      lease,
+                      remoteLease,
+                      routeRegistration,
+                      renewal
+                    });
+                    throw new Error("Child termination is unconfirmed; local and remote admission retained. Owner recovery is required.");
+                  }
+                }
+                if (renewal)
+                  await renewal.stop();
+                if (routeRegistration)
+                  routeRegistration.dispose();
+                if (remoteLease && childID) {
+                  const finalLease = renewal?.lease ?? remoteLease;
+                  try {
+                    await releaseRemoteAdmission({
+                      relay: windowsRelay,
+                      sessionID: childID,
+                      lease: finalLease
+                    });
+                  } catch (error) {
+                    retainedConcurrencyLeases.set(childID, { lease, remoteLease: finalLease });
+                    throw new Error("Child is stopped but Serenity lease release was not confirmed; local slot retained. Owner recovery is required: " + (error instanceof Error ? error.message : String(error)));
                   }
                 }
                 await lease.release();
@@ -1327,13 +2077,24 @@ ${details}`);
         });
       });
     } catch (error) {
+      await modelRequestHookRegistration?.dispose?.();
       await addSkill.dispose();
+      try {
+        await windowsRelay?.stop();
+      } catch {}
       throw error;
     }
     registrations.push(addTool);
     return async () => {
-      for (const registration of registrations.reverse())
-        await registration.dispose();
+      await addTool.dispose();
+      if (modelRequestRouter.size > 0) {
+        await addSkill.dispose();
+        console.error("SMO cleanup retained the model.request safety hook and mTLS relay because one or more admitted child sessions have not been confirmed drained.");
+        return;
+      }
+      await modelRequestHookRegistration?.dispose?.();
+      await addSkill.dispose();
+      await windowsRelay?.stop();
     };
   }
 });

@@ -218,3 +218,33 @@ Do not assume API-key support or firewall behavior without testing the exact ins
 ## 12. Current decision
 
 **Do not implement or deploy the coordinator yet.** The JARVIS working tree is already dirty, coordinator host is not connected as a managed device, and the exact Strata process/network/auth boundary has not been inspected. The design is ready for targeted review, but the implementation must begin with read-only coordinator host runtime discovery and a local mock-gateway proof of the OpenCode session hook.
+
+
+---
+
+## Implementation reconciliation — 2026-12-01
+
+The original status and implementation sequence above describe the design-time state as of 2026-11-30. They are superseded by the implementation snapshot in this repository. The following components now exist in `serenity-engine/jarvis/smo/` and `opencode-plugin/`:
+
+- SQLite-backed single-slot coordinator with owner-bound queue tickets, idempotency, monotonically increasing fencing, lease capability rotation, expiry quarantine and audited administrative recovery.
+- Fixed-upstream Strata gateway with lease/model/fence/capability validation, durable in-flight permits, streaming response forwarding, bounded payloads and ambiguous-execution retention.
+- Windows mTLS service prototype with certificate identity/role validation and Credential Manager secret retrieval.
+- OpenCode plugin `model.request` hook and session-scoped baseURL/header router.
+- Dragon1 Windows certificate-store relay with loopback bearer authentication, non-exportable CurrentUser\\My client-key usage, server chain/hostname/thumbprint checks, fixed route allowlist, bounded request bodies and SSE streaming.
+
+### Reconciled verification
+
+- OpenCode plugin: 123 Node tests passed; strict TypeScript check and production bundle passed.
+- Windows relay: live local mock-gateway integration passed on Dragon1; 97-byte synthetic SSE stream was byte-exact; non-exportable key policy was verified; temporary client certificate was removed.
+- Serenity coordinator/gateway/service: 55 Python tests passed, including four live local mTLS service tests.
+- Actual OpenCode 2.4.2 model.request callback execution through a clean isolated host remains **unproven**. A recent probe unexpectedly loaded MCP servers from the original user's configuration despite a temporary profile; that run is invalid as isolation evidence and was stopped.
+
+### Unchanged critical release gates
+
+- Actual OpenCode child model request reaches the relay/gateway and proves lease/fence header propagation in a genuinely isolated Windows account or VM.
+- Real Serenity certificate enrollment/trust, revocation and rotation.
+- Direct-Strata bypass prevention and adversarial stale-fence tests against the deployed host boundary.
+- Cross-machine crash, partition, queue, renewal, child-drain and recovery tests.
+- Provider billing/quota/privacy/health evidence, owner-reviewed model benchmarks, independent security review, rollback drill and explicit owner approval.
+
+This reconciliation changes no deployment or activation state. The service is not installed or started, the plugin remains disabled by default, and production readiness remains NO-GO.

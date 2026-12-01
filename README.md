@@ -125,3 +125,22 @@ The GitHub Actions workflow runs the Python engine tests and the OpenCode plugin
 
 
 **Distribution caveat:** this repository includes the complete current implementation snapshot, not a production release. The OpenCode plugin is disabled by default; the Serenity service is not installed or running. See [release status](docs/release/RELEASE_STATUS.md) before use.
+
+
+## Verification update — 2026-12-01
+
+This section supersedes the older 2026-11-30 test counts above.
+
+- OpenCode plugin: **123 Node tests passed**; strict TypeScript check and production bundle passed.
+- Serenity coordinator/gateway/service: **55 Python tests passed**, including four live local mTLS service tests.
+- Windows relay: Dragon1 local mTLS mock integration passed. A non-exportable client key was read from CurrentUser\\My, the server hostname and certificate thumbprint were validated, the fixed control/inference routes were exercised, and the 97-byte synthetic SSE stream was byte-exact. Temporary test certificate removed.
+- `scripts/verify-baseline.ps1`: six stages passed in one repeatable Dragon1 run (typecheck, build, Node suite, Python syntax, Serenity suite, Windows relay integration). Timestamped telemetry summary: 6 passed, 0 failed.
+- Actual OpenCode 2.4.2 model.request event reaching the mock gateway remains unproven. The recent temporary-profile probe unexpectedly loaded MCPs from the original user configuration and was stopped; it is explicitly not counted as a host integration pass. See [live hook probe report](docs/host-integration/MODEL_REQUEST_HOOK_LIVE_PROBE_2026-12-01.md).
+
+The newer results improve confidence in the local/mock baseline but do not change the release decision: **NO-GO** until real host hook execution, real Serenity certificate/service integration, direct-Strata bypass prevention, cross-machine adversarial testing, provider qualification, benchmarks, independent security review, rollback and explicit owner approval are complete.
+
+To reproduce the six-stage Windows baseline from the repository root:
+
+```powershell
+.\\scripts\\verify-baseline.ps1
+```

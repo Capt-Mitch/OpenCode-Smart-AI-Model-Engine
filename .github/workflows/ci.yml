@@ -32,7 +32,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install cryptography
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run build
       - run: node --test ./test/*.test.mjs
+      - run: python ./test/windows_store_relay_integration.py

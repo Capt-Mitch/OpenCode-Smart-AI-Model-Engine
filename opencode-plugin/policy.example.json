@@ -1,40 +1,35 @@
 {
-    "enabled":  false,
-    "allowMetered":  false,
-    "providerPolicy":  {
-                           "strata":  {
-                                          "billing":  "local",
-                                          "execution":  "local",
-                                          "availability":  "unknown",
-                                          "allowedDataClasses":  [
-                                                                     "public",
-                                                                     "internal"
-                                                                 ],
-                                          "maxConcurrent":  1
-                                      }
-                       },
-    "modelPolicy":  {
-
-                    },
-    "evaluations":  {
-
-                    },
-    "health":  {
-
-               },
-    "quotas":  {
-
-               },
-    "defaultDataClass":  "internal",
-    "dataClassByTask":  {
-                            "research":  "internal",
-                            "architecture":  "internal",
-                            "review":  "internal",
-                            "reasoning":  "internal",
-                            "coding":  "internal",
-                            "debugging":  "internal",
-                            "testing":  "internal",
-                            "routine":  "internal"
-                        },
-    "globalCloudConcurrency":  4
+  "enabled": false,
+  "allowMetered": false,
+  "providerPolicy": {
+    "strata": {
+      "billing": "local",
+      "execution": "local",
+      "availability": "unknown",
+      "allowedDataClasses": [
+        "public",
+        "internal"
+      ],
+      "maxConcurrent": 1
+    }
+  },
+  "modelPolicy": {},
+  "evaluations": {},
+  "health": {},
+  "quotas": {},
+  "defaultDataClass": "internal",
+  "dataClassByTask": {
+    "research": "internal",
+    "architecture": "internal",
+    "review": "internal",
+    "reasoning": "internal",
+    "coding": "internal",
+    "debugging": "internal",
+    "testing": "internal",
+    "routine": "internal"
+  },
+  "globalCloudConcurrency": 4,
+  "gatewayRelay": {
+    "enabled": false
+  }
 }
